@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Видеонаблюдение</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%233d8bfd'/><text x='16' y='21' text-anchor='middle' fill='white' font-size='11' font-family='sans-serif'>NVR</text></svg>">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div id="login-screen" class="login-screen hidden">
+    <form id="login-form" class="login-card">
+      <div class="brand-mark">NVR</div>
+      <h1>Видеонаблюдение</h1>
+      <p class="muted">Локальный сервер: живое видео, архив и события.</p>
+      <label>Логин
+        <input name="username" autocomplete="username" value="admin" required>
+      </label>
+      <label>Пароль
+        <input name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="login-error" class="error hidden"></p>
+      <button type="submit">Войти</button>
+    </form>
+  </div>
+
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="brand-mark small">NVR</div>
+        <div>
+          <strong id="server-name">Домашний сервер</strong>
+          <div class="muted" id="user-name">admin</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button data-view="cameras" class="active">Камеры</button>
+        <button data-view="events">События <span id="event-badge" class="badge hidden">0</span></button>
+        <button data-view="settings">Настройки</button>
+      </nav>
+      <div class="sidebar-block">
+        <div class="sidebar-title">Список камер</div>
+        <div id="camera-list" class="camera-list"></div>
+        <button id="add-camera-btn" class="ghost full">Добавить камеру</button>
+      </div>
+      <button id="logout-btn" class="ghost">Выйти</button>
+    </aside>
+
+    <main class="main">
+      <section id="view-cameras" class="view">
+        <div id="mosaic" class="mosaic"></div>
+        <div id="player-panel" class="player-panel hidden">
+          <div class="player-top">
+            <div>
+              <button id="back-to-mosaic" class="ghost">Все камеры</button>
+              <strong id="player-title">Камера</strong>
+              <span id="player-status" class="pill">ожидание</span>
+            </div>
+            <div class="player-actions">
+              <button id="live-btn" class="primary">Эфир</button>
+              <button id="edit-camera-btn" class="ghost">Настроить</button>
+              <input id="archive-date" type="date">
+            </div>
+          </div>
+          <video id="player" controls playsinline></video>
+          <div class="timeline-wrap">
+            <div class="timeline-meta">
+              <span id="timeline-label">Архив за день</span>
+              <div class="player-actions">
+                <button id="zoom-out" class="ghost" type="button">−</button>
+                <button id="zoom-in" class="ghost" type="button">+</button>
+                <span class="muted">Синие полосы — запись, точки — события</span>
+              </div>
+            </div>
+            <div id="timeline" class="timeline"></div>
+            <div id="segment-list" class="segment-list"></div>
+          </div>
+          <div id="camera-events" class="mini-events"></div>
+        </div>
+      </section>
+
+      <section id="view-events" class="view hidden">
+        <div class="toolbar">
+          <h2>События</h2>
+          <select id="event-filter-type">
+            <option value="">Все типы</option>
+            <option value="motion">Движение</option>
+            <option value="online">Камера в сети</option>
+            <option value="offline">Нет сигнала</option>
+          </select>
+          <select id="event-filter-status">
+            <option value="">Все статусы</option>
+            <option value="new">Новое</option>
+            <option value="suspicious">Подозрительное</option>
+            <option value="alarm">Тревожное</option>
+            <option value="processing">В обработке</option>
+            <option value="false">Ложная тревога</option>
+          </select>
+        </div>
+        <div id="events-list" class="events-list"></div>
+      </section>
+
+      <section id="view-settings" class="view hidden">
+        <h2>Настройки</h2>
+        <form id="settings-form" class="card form-grid">
+          <label>Название сервера
+            <input name="server_name" required>
+          </label>
+          <label>Хранить архив, дней
+            <input name="retention_days" type="number" min="1" max="365" required>
+          </label>
+          <label>Лимит архива, ГБ
+            <input name="max_disk_gb" type="number" min="1" step="0.5" required>
+          </label>
+          <button type="submit">Сохранить</button>
+        </form>
+        <form id="password-form" class="card form-grid">
+          <h3>Смена пароля</h3>
+          <label>Текущий пароль
+            <input name="current_password" type="password" required>
+          </label>
+          <label>Новый пароль
+            <input name="new_password" type="password" minlength="6" required>
+          </label>
+          <button type="submit">Сменить пароль</button>
+        </form>
+        <div class="card" id="status-card"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="camera-dialog">
+    <form id="camera-form" method="dialog" class="dialog-form">
+      <h3 id="camera-dialog-title">Камера</h3>
+      <input type="hidden" name="id">
+      <label>Название
+        <input name="name" required maxlength="80">
+      </label>
+      <label>Адрес
+        <input name="url" required placeholder="rtsp://логин:пароль@192.168.1.50:554/stream">
+      </label>
+      <p class="muted">Для проверки без камеры укажите <code>demo://test</code>. Перед добавлением IP-камеры проверьте ссылку в VLC.</p>
+      <label>Режим записи
+        <select name="record_mode">
+          <option value="continuous">Непрерывно</option>
+          <option value="motion">По движению</option>
+          <option value="off">Не записывать</option>
+        </select>
+      </label>
+      <label>Чувствительность движения: <span id="sens-value">6</span>
+        <input name="motion_sensitivity" type="range" min="1" max="10" value="6">
+      </label>
+      <label class="check"><input name="motion_enabled" type="checkbox" checked> Детектор движения</label>
+      <label class="check"><input name="enabled" type="checkbox" checked> Камера включена</label>
+      <p id="camera-error" class="error hidden"></p>
+      <div class="dialog-actions">
+        <button type="button" id="delete-camera-btn" class="danger hidden">Удалить</button>
+        <button type="button" id="cancel-camera-btn" class="ghost">Отмена</button>
+        <button type="submit" class="primary">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/vendor/hls.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
