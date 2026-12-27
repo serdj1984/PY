@@ -1,0 +1,504 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4"><Item class="Lighting" referent="RBX63"><Properties><string name="Name">Lighting</string><float name="Brightness">2.4</float><float name="ClockTime">14.5</float><bool name="GlobalShadows">true</bool><token name="Technology">3</token><Color3 name="Ambient"><R>0.35</R><G>0.38</G><B>0.45</B></Color3></Properties></Item><Item class="ReplicatedStorage" referent="RBX67"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="Folder" referent="RBX66"><Properties><string name="Name">ObbyRemotes</string></Properties><Item class="RemoteEvent" referent="RBX64"><Properties><string name="Name">Notify</string></Properties></Item><Item class="RemoteEvent" referent="RBX65"><Properties><string name="Name">Restart</string></Properties></Item></Item></Item><Item class="ServerScriptService" referent="RBX69"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX68"><Properties><string name="Name">ObbyServer</string><ProtectedString name="Source"><![CDATA[-- Серверная логика обби: чекпоинты, опасности, движущиеся платформы и финиш.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local map = workspace:WaitForChild("SkyObby")
+local checkpointsFolder = map:WaitForChild("Checkpoints")
+local hazardsFolder = map:WaitForChild("Hazards")
+local moversFolder = map:WaitForChild("Movers")
+local fadersFolder = map:WaitForChild("Faders")
+local spinnersFolder = map:WaitForChild("Spinners")
+local finishPad = map:WaitForChild("Finish")
+
+local remotes = ReplicatedStorage:WaitForChild("ObbyRemotes")
+local notifyRemote = remotes:WaitForChild("Notify")
+local restartRemote = remotes:WaitForChild("Restart")
+
+local checkpoints = {}
+for _, inst in ipairs(checkpointsFolder:GetChildren()) do
+	if inst:IsA("SpawnLocation") then
+		local stageValue = inst:FindFirstChild("Stage")
+		if stageValue then
+			checkpoints[stageValue.Value] = inst
+		end
+	end
+end
+
+local lastStage = 0
+for stage in pairs(checkpoints) do
+	if stage > lastStage then
+		lastStage = stage
+	end
+end
+
+Players.CharacterAutoLoads = false
+
+local dying = {}
+local finished = {}
+
+local function getLeaderstats(player)
+	return player:FindFirstChild("leaderstats")
+end
+
+local function getStage(player)
+	local stats = getLeaderstats(player)
+	local stage = stats and stats:FindFirstChild("Stage")
+	return stage and stage.Value or 0
+end
+
+local function setStage(player, stage)
+	local stats = getLeaderstats(player)
+	local stageValue = stats and stats:FindFirstChild("Stage")
+	if stageValue then
+		stageValue.Value = stage
+	end
+end
+
+local function checkpointFor(player)
+	return checkpoints[getStage(player)] or checkpoints[0]
+end
+
+local function paintCheckpoint(part, reached)
+	if reached then
+		part.Color = Color3.fromRGB(80, 220, 120)
+	else
+		part.Color = Color3.fromRGB(70, 160, 255)
+	end
+end
+
+local function refreshCheckpoints(player)
+	local stage = getStage(player)
+	for index, part in pairs(checkpoints) do
+		paintCheckpoint(part, index <= stage)
+	end
+end
+
+local function teleportToCheckpoint(player)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local pad = checkpointFor(player)
+	if root and pad then
+		character:PivotTo(pad.CFrame + Vector3.new(0, 4, 0))
+	end
+end
+
+local function killPlayer(player)
+	if dying[player] or finished[player] then
+		return
+	end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return
+	end
+	dying[player] = true
+	humanoid.Health = 0
+end
+
+local function playerFromHit(hit)
+	local character = hit and hit.Parent
+	if not character then
+		return nil
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return nil
+	end
+	return Players:GetPlayerFromCharacter(character)
+end
+
+local function setupLeaderstats(player)
+	local stats = Instance.new("Folder")
+	stats.Name = "leaderstats"
+	stats.Parent = player
+
+	local stage = Instance.new("IntValue")
+	stage.Name = "Stage"
+	stage.Value = 0
+	stage.Parent = stats
+
+	local timeValue = Instance.new("StringValue")
+	timeValue.Name = "Time"
+	timeValue.Value = "0.0"
+	timeValue.Parent = stats
+end
+
+local function startRun(player)
+	finished[player] = nil
+	player:SetAttribute("RunStarted", workspace:GetServerTimeNow())
+	player:SetAttribute("FinishTime", nil)
+	player:SetAttribute("Won", false)
+	setStage(player, 0)
+	local pad = checkpoints[0]
+	if pad then
+		player.RespawnLocation = pad
+	end
+	refreshCheckpoints(player)
+end
+
+local function onCharacterAdded(player, character)
+	dying[player] = nil
+	local humanoid = character:WaitForChild("Humanoid")
+	humanoid.Died:Connect(function()
+		task.delay(1.2, function()
+			if player.Parent then
+				player:LoadCharacter()
+			end
+		end)
+	end)
+	task.defer(function()
+		teleportToCheckpoint(player)
+	end)
+end
+
+local function reachCheckpoint(player, stage)
+	local current = getStage(player)
+	if stage ~= current + 1 and stage ~= current then
+		return
+	end
+	if stage > current then
+		setStage(player, stage)
+		notifyRemote:FireClient(player, "checkpoint", stage)
+	end
+	local pad = checkpoints[stage]
+	if pad then
+		player.RespawnLocation = pad
+	end
+	refreshCheckpoints(player)
+end
+
+local function formatTime(seconds)
+	return string.format("%.1f", seconds)
+end
+
+local function reachFinish(player)
+	if finished[player] then
+		return
+	end
+	if getStage(player) < lastStage then
+		notifyRemote:FireClient(player, "need_checkpoints", lastStage)
+		return
+	end
+	finished[player] = true
+	local started = player:GetAttribute("RunStarted") or workspace:GetServerTimeNow()
+	local elapsed = workspace:GetServerTimeNow() - started
+	player:SetAttribute("FinishTime", elapsed)
+	player:SetAttribute("Won", true)
+	local stats = getLeaderstats(player)
+	local timeValue = stats and stats:FindFirstChild("Time")
+	if timeValue then
+		timeValue.Value = formatTime(elapsed)
+	end
+	notifyRemote:FireClient(player, "win", elapsed)
+end
+
+for stage, pad in pairs(checkpoints) do
+	pad.Touched:Connect(function(hit)
+		local player = playerFromHit(hit)
+		if player then
+			reachCheckpoint(player, stage)
+		end
+	end)
+end
+
+for _, hazard in ipairs(hazardsFolder:GetDescendants()) do
+	if hazard:IsA("BasePart") then
+		hazard.Touched:Connect(function(hit)
+			local player = playerFromHit(hit)
+			if player then
+				killPlayer(player)
+			end
+		end)
+	end
+end
+
+for _, spinner in ipairs(spinnersFolder:GetChildren()) do
+	if spinner:IsA("BasePart") then
+		spinner.Touched:Connect(function(hit)
+			local player = playerFromHit(hit)
+			if player then
+				killPlayer(player)
+			end
+		end)
+	end
+end
+
+finishPad.Touched:Connect(function(hit)
+	local player = playerFromHit(hit)
+	if player then
+		reachFinish(player)
+	end
+end)
+
+local moverState = {}
+for _, mover in ipairs(moversFolder:GetChildren()) do
+	if mover:IsA("BasePart") then
+		local amplitude = mover:FindFirstChild("Amplitude")
+		local period = mover:FindFirstChild("Period")
+		moverState[mover] = {
+			origin = mover.Position,
+			amplitude = amplitude and amplitude.Value or 10,
+			period = period and period.Value or 4,
+			last = mover.CFrame,
+		}
+	end
+end
+
+local faderState = {}
+for _, fader in ipairs(fadersFolder:GetChildren()) do
+	if fader:IsA("BasePart") then
+		local phase = fader:FindFirstChild("Phase")
+		faderState[fader] = {
+			phase = phase and phase.Value or 0,
+		}
+	end
+end
+
+local spinnerState = {}
+for _, spinner in ipairs(spinnersFolder:GetChildren()) do
+	if spinner:IsA("BasePart") then
+		local speed = spinner:FindFirstChild("Speed")
+		spinnerState[spinner] = {
+			origin = spinner.CFrame,
+			speed = speed and speed.Value or 1.4,
+		}
+	end
+end
+
+RunService.Heartbeat:Connect(function()
+	local now = workspace:GetServerTimeNow()
+
+	for mover, state in pairs(moverState) do
+		local offset = math.sin(now * (math.pi * 2) / state.period) * state.amplitude
+		local newCFrame = CFrame.new(state.origin + Vector3.new(offset, 0, 0))
+		local delta = newCFrame * state.last:Inverse()
+		mover.CFrame = newCFrame
+		state.last = newCFrame
+
+		for _, player in ipairs(Players:GetPlayers()) do
+			local character = player.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			if root and humanoid and humanoid.Health > 0 then
+				local localPos = mover.CFrame:PointToObjectSpace(root.Position)
+				local half = mover.Size * 0.5
+				if math.abs(localPos.X) <= half.X + 1.5
+					and math.abs(localPos.Z) <= half.Z + 1.5
+					and localPos.Y > 0
+					and localPos.Y < half.Y + 6
+				then
+					root.CFrame = delta * root.CFrame
+				end
+			end
+		end
+	end
+
+	for fader, state in pairs(faderState) do
+		local cycle = (now + state.phase) % 3
+		local visible = cycle < 1.8
+		fader.CanCollide = visible
+		fader.Transparency = visible and 0 or 0.75
+	end
+
+	for spinner, state in pairs(spinnerState) do
+		spinner.CFrame = state.origin * CFrame.Angles(0, now * state.speed, 0)
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if not finished[player] then
+			local character = player.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if root and root.Position.Y < -20 then
+				killPlayer(player)
+			end
+			local stats = getLeaderstats(player)
+			local timeValue = stats and stats:FindFirstChild("Time")
+			local started = player:GetAttribute("RunStarted")
+			if timeValue and started then
+				timeValue.Value = formatTime(workspace:GetServerTimeNow() - started)
+			end
+		end
+	end
+end)
+
+restartRemote.OnServerEvent:Connect(function(player)
+	startRun(player)
+	player:LoadCharacter()
+end)
+
+Players.PlayerAdded:Connect(function(player)
+	setupLeaderstats(player)
+	startRun(player)
+	player.CharacterAdded:Connect(function(character)
+		onCharacterAdded(player, character)
+	end)
+	player:LoadCharacter()
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	dying[player] = nil
+	finished[player] = nil
+end)
+
+for _, player in ipairs(Players:GetPlayers()) do
+	setupLeaderstats(player)
+	startRun(player)
+	player.CharacterAdded:Connect(function(character)
+		onCharacterAdded(player, character)
+	end)
+	if player.Character then
+		onCharacterAdded(player, player.Character)
+	else
+		player:LoadCharacter()
+	end
+end
+]]></ProtectedString><token name="RunContext">0</token></Properties></Item></Item><Item class="StarterPlayer" referent="RBX72"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts" referent="RBX71"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript" referent="RBX70"><Properties><string name="Name">ObbyClient</string><ProtectedString name="Source"><![CDATA[-- Интерфейс обби: этап, таймер, подсказки и экран победы.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local remotes = ReplicatedStorage:WaitForChild("ObbyRemotes")
+local notifyRemote = remotes:WaitForChild("Notify")
+local restartRemote = remotes:WaitForChild("Restart")
+
+local playerGui = player:WaitForChild("PlayerGui")
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ObbyHud"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = playerGui
+
+local function makeLabel(parent, name, size, position, textSize)
+	local label = Instance.new("TextLabel")
+	label.Name = name
+	label.BackgroundTransparency = 1
+	label.Size = size
+	label.Position = position
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = textSize
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+	label.TextStrokeTransparency = 0.4
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Text = ""
+	label.Parent = parent
+	return label
+end
+
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.fromOffset(280, 118)
+panel.Position = UDim2.fromOffset(18, 18)
+panel.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+panel.BackgroundTransparency = 0.2
+panel.BorderSizePixel = 0
+panel.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 12)
+corner.Parent = panel
+
+local title = makeLabel(panel, "Title", UDim2.new(1, -24, 0, 28), UDim2.fromOffset(12, 8), 20)
+title.Text = "Небесный обби"
+
+local stageLabel = makeLabel(panel, "Stage", UDim2.new(1, -24, 0, 24), UDim2.fromOffset(12, 40), 18)
+local timeLabel = makeLabel(panel, "Time", UDim2.new(1, -24, 0, 24), UDim2.fromOffset(12, 66), 18)
+
+local hint = makeLabel(gui, "Hint", UDim2.new(1, -40, 0, 28), UDim2.new(0, 20, 1, -48), 16)
+hint.TextXAlignment = Enum.TextXAlignment.Center
+hint.Text = "WASD — бег, Пробел — прыжок. Красное убивает, синие площадки сохраняют этап."
+
+local toast = makeLabel(gui, "Toast", UDim2.new(1, -40, 0, 32), UDim2.new(0, 20, 0, 150), 22)
+toast.TextXAlignment = Enum.TextXAlignment.Center
+toast.TextTransparency = 1
+toast.TextStrokeTransparency = 1
+
+local winFrame = Instance.new("Frame")
+winFrame.Name = "Win"
+winFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+winFrame.Position = UDim2.fromScale(0.5, 0.5)
+winFrame.Size = UDim2.fromOffset(360, 210)
+winFrame.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+winFrame.Visible = false
+winFrame.Parent = gui
+
+local winCorner = Instance.new("UICorner")
+winCorner.CornerRadius = UDim.new(0, 16)
+winCorner.Parent = winFrame
+
+local winTitle = makeLabel(winFrame, "WinTitle", UDim2.new(1, -32, 0, 40), UDim2.fromOffset(16, 18), 28)
+winTitle.TextXAlignment = Enum.TextXAlignment.Center
+winTitle.Text = "Финиш!"
+
+local winTime = makeLabel(winFrame, "WinTime", UDim2.new(1, -32, 0, 32), UDim2.fromOffset(16, 68), 20)
+winTime.TextXAlignment = Enum.TextXAlignment.Center
+
+local restartButton = Instance.new("TextButton")
+restartButton.Name = "Restart"
+restartButton.AnchorPoint = Vector2.new(0.5, 1)
+restartButton.Position = UDim2.new(0.5, 0, 1, -20)
+restartButton.Size = UDim2.fromOffset(200, 44)
+restartButton.BackgroundColor3 = Color3.fromRGB(80, 170, 255)
+restartButton.Font = Enum.Font.GothamBold
+restartButton.TextSize = 20
+restartButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+restartButton.Text = "Ещё раз"
+restartButton.Parent = winFrame
+
+local buttonCorner = Instance.new("UICorner")
+buttonCorner.CornerRadius = UDim.new(0, 10)
+buttonCorner.Parent = restartButton
+
+local stats = player:WaitForChild("leaderstats")
+local stageValue = stats:WaitForChild("Stage")
+
+local toastToken = 0
+local function showToast(text)
+	toastToken += 1
+	local token = toastToken
+	toast.Text = text
+	toast.TextTransparency = 0
+	toast.TextStrokeTransparency = 0.4
+	task.delay(2.2, function()
+		if toastToken == token then
+			toast.TextTransparency = 1
+			toast.TextStrokeTransparency = 1
+		end
+	end)
+end
+
+notifyRemote.OnClientEvent:Connect(function(kind, value)
+	if kind == "checkpoint" then
+		showToast("Чекпоинт " .. tostring(value))
+	elseif kind == "need_checkpoints" then
+		showToast("Сначала пройдите все чекпоинты")
+	elseif kind == "win" then
+		winFrame.Visible = true
+		winTime.Text = "Время: " .. string.format("%.1f", value) .. " с"
+	end
+end)
+
+restartButton.MouseButton1Click:Connect(function()
+	winFrame.Visible = false
+	restartRemote:FireServer()
+end)
+
+RunService.RenderStepped:Connect(function()
+	stageLabel.Text = "Этап: " .. tostring(stageValue.Value)
+	if player:GetAttribute("Won") then
+		local finishTime = player:GetAttribute("FinishTime") or 0
+		timeLabel.Text = "Время: " .. string.format("%.1f", finishTime) .. " с"
+	else
+		local started = player:GetAttribute("RunStarted")
+		if started then
+			timeLabel.Text = "Время: " .. string.format("%.1f", workspace:GetServerTimeNow() - started) .. " с"
+		else
+			timeLabel.Text = "Время: 0.0 с"
+		end
+	end
+end)
+]]></ProtectedString></Properties></Item></Item></Item><Item class="Workspace" referent="RBX62"><Properties><string name="Name">Workspace</string><float name="FallenPartsDestroyHeight">-40</float></Properties><Item class="Folder" referent="RBX61"><Properties><string name="Name">SkyObby</string></Properties><Item class="Folder" referent="RBX55"><Properties><string name="Name">Course</string></Properties><Item class="Part" referent="RBX1"><Properties><string name="Name">StartIsland</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4283869276</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>24</X><Y>2</Y><Z>24</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX2"><Properties><string name="Name">Step1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>20</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX3"><Properties><string name="Name">Step2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>6</X><Y>9</Y><Z>32</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX4"><Properties><string name="Name">Step3</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>44</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX5"><Properties><string name="Name">Beam1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4293447290</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>58</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>3</X><Y>2</Y><Z>14</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX6"><Properties><string name="Name">Beam2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4293447290</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>10</Y><Z>74</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>3</X><Y>2</Y><Z>12</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX7"><Properties><string name="Name">Bridge</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>88</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX8"><Properties><string name="Name">LavaSafe1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>-6</X><Y>9</Y><Z>100</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>7</X><Y>2</Y><Z>7</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX9"><Properties><string name="Name">LavaSafe2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>6</X><Y>9</Y><Z>112</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>7</X><Y>2</Y><Z>7</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX10"><Properties><string name="Name">LavaSafe3</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>-4</X><Y>9</Y><Z>124</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>7</X><Y>2</Y><Z>7</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX11"><Properties><string name="Name">MoverStart</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4288073446</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>136</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>10</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX12"><Properties><string name="Name">MoverLanding</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4288073446</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>164</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>12</X><Y>2</Y><Z>12</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX13"><Properties><string name="Name">FadeLanding</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4289234134</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>214</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>12</X><Y>2</Y><Z>10</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX14"><Properties><string name="Name">SpinFloor</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>232</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>14</X><Y>2</Y><Z>20</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX15"><Properties><string name="Name">SpinLanding</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292265110</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>252</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>16</X><Y>2</Y><Z>16</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX16"><Properties><string name="Name">Climb1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4288073446</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>11</Y><Z>268</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX17"><Properties><string name="Name">Climb2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4288073446</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>13</Y><Z>280</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX18"><Properties><string name="Name">Climb3</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4288073446</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>15</Y><Z>292</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX19"><Properties><string name="Name">FinishIsland</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4293968960</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>15</Y><Z>310</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>20</X><Y>2</Y><Z>20</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item></Item><Item class="Folder" referent="RBX56"><Properties><string name="Name">Checkpoints</string></Properties><Item class="SpawnLocation" referent="RBX21"><Properties><string name="Name">Checkpoint0</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>10.6</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX20"><Properties><string name="Name">Stage</string><int64 name="Value">0</int64></Properties></Item></Item><Item class="SpawnLocation" referent="RBX23"><Properties><string name="Name">Checkpoint1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>10.6</Y><Z>44</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX22"><Properties><string name="Name">Stage</string><int64 name="Value">1</int64></Properties></Item></Item><Item class="SpawnLocation" referent="RBX25"><Properties><string name="Name">Checkpoint2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>11.6</Y><Z>74</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX24"><Properties><string name="Name">Stage</string><int64 name="Value">2</int64></Properties></Item></Item><Item class="SpawnLocation" referent="RBX27"><Properties><string name="Name">Checkpoint3</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>-4</X><Y>10.6</Y><Z>124</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX26"><Properties><string name="Name">Stage</string><int64 name="Value">3</int64></Properties></Item></Item><Item class="SpawnLocation" referent="RBX29"><Properties><string name="Name">Checkpoint4</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>10.6</Y><Z>164</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX28"><Properties><string name="Name">Stage</string><int64 name="Value">4</int64></Properties></Item></Item><Item class="SpawnLocation" referent="RBX31"><Properties><string name="Name">Checkpoint5</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>10.6</Y><Z>214</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX30"><Properties><string name="Name">Stage</string><int64 name="Value">5</int64></Properties></Item></Item><Item class="SpawnLocation" referent="RBX33"><Properties><string name="Name">Checkpoint6</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>10.6</Y><Z>256</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX32"><Properties><string name="Name">Stage</string><int64 name="Value">6</int64></Properties></Item></Item><Item class="SpawnLocation" referent="RBX35"><Properties><string name="Name">Checkpoint7</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4282818815</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>16.6</Y><Z>304</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>6</X><Y>1</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token><bool name="Neutral">true</bool><bool name="Enabled">true</bool><float name="Duration">0</float><float name="Transparency">0.15</float></Properties><Item class="IntValue" referent="RBX34"><Properties><string name="Name">Stage</string><int64 name="Value">7</int64></Properties></Item></Item></Item><Item class="Folder" referent="RBX57"><Properties><string name="Name">Hazards</string></Properties><Item class="Part" referent="RBX36"><Properties><string name="Name">Lava1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292620330</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>8.4</Y><Z>106</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>16</X><Y>1</Y><Z>4</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX37"><Properties><string name="Name">Lava2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292620330</Color3uint8><CoordinateFrame name="CFrame"><X>1</X><Y>8.4</Y><Z>118</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>16</X><Y>1</Y><Z>4</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item><Item class="Part" referent="RBX38"><Properties><string name="Name">LavaEdge</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4288683032</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>6.6</Y><Z>112</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>28</X><Y>1</Y><Z>28</Z></Vector3><float name="Transparency">0.35</float><token name="shape">1</token></Properties></Item></Item><Item class="Folder" referent="RBX58"><Properties><string name="Name">Movers</string></Properties><Item class="Part" referent="RBX41"><Properties><string name="Name">Mover1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4284142310</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>150</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>8</X><Y>2</Y><Z>8</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties><Item class="NumberValue" referent="RBX39"><Properties><string name="Name">Amplitude</string><double name="Value">11</double></Properties></Item><Item class="NumberValue" referent="RBX40"><Properties><string name="Name">Period</string><double name="Value">3.6</double></Properties></Item></Item></Item><Item class="Folder" referent="RBX59"><Properties><string name="Name">Faders</string></Properties><Item class="Part" referent="RBX43"><Properties><string name="Name">Fade1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4290415846</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>178</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>6</X><Y>2</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties><Item class="NumberValue" referent="RBX42"><Properties><string name="Name">Phase</string><double name="Value">0.0</double></Properties></Item></Item><Item class="Part" referent="RBX45"><Properties><string name="Name">Fade2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4290415846</Color3uint8><CoordinateFrame name="CFrame"><X>4</X><Y>9</Y><Z>186</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>6</X><Y>2</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties><Item class="NumberValue" referent="RBX44"><Properties><string name="Name">Phase</string><double name="Value">0.7</double></Properties></Item></Item><Item class="Part" referent="RBX47"><Properties><string name="Name">Fade3</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4290415846</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>9</Y><Z>194</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>6</X><Y>2</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties><Item class="NumberValue" referent="RBX46"><Properties><string name="Name">Phase</string><double name="Value">1.4</double></Properties></Item></Item><Item class="Part" referent="RBX49"><Properties><string name="Name">Fade4</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4290415846</Color3uint8><CoordinateFrame name="CFrame"><X>4</X><Y>9</Y><Z>202</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">272</token><Vector3 name="size"><X>6</X><Y>2</Y><Z>6</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties><Item class="NumberValue" referent="RBX48"><Properties><string name="Name">Phase</string><double name="Value">2.0999999999999996</double></Properties></Item></Item></Item><Item class="Folder" referent="RBX60"><Properties><string name="Name">Spinners</string></Properties><Item class="Part" referent="RBX51"><Properties><string name="Name">Spinner1</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292620330</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>12</Y><Z>228</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>12</X><Y>1.2</Y><Z>1.4</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties><Item class="NumberValue" referent="RBX50"><Properties><string name="Name">Speed</string><double name="Value">1.6</double></Properties></Item></Item><Item class="Part" referent="RBX53"><Properties><string name="Name">Spinner2</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4292620330</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>12</Y><Z>236</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>12</X><Y>1.2</Y><Z>1.4</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties><Item class="NumberValue" referent="RBX52"><Properties><string name="Name">Speed</string><double name="Value">-2.1</double></Properties></Item></Item></Item><Item class="Part" referent="RBX54"><Properties><string name="Name">Finish</string><bool name="Anchored">true</bool><bool name="CanCollide">true</bool><Color3uint8 name="Color3uint8">4293968960</Color3uint8><CoordinateFrame name="CFrame"><X>0</X><Y>16.6</Y><Z>316</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><token name="Material">288</token><Vector3 name="size"><X>10</X><Y>1</Y><Z>10</Z></Vector3><float name="Transparency">0</float><token name="shape">1</token></Properties></Item></Item></Item></roblox>
